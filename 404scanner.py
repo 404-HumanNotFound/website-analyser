@@ -498,7 +498,10 @@ class Crawler:
 
         if is_crawl_candidate and isinstance(result["status"], int) \
                 and 200 <= result["status"] < 300 and "html" in result.get("content_type", "").lower():
-            self.parse_and_enqueue(url, result.get("body", b""), depth)
+            # Relative links must resolve against the URL the body actually came
+            # from, not the pre-redirect URL we originally requested.
+            base_url = result.get("final_url") or url
+            self.parse_and_enqueue(base_url, result.get("body", b""), depth)
 
     def parse_and_enqueue(self, page_url, body, depth):
         try:
