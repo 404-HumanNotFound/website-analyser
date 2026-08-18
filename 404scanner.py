@@ -328,14 +328,29 @@ def load_robots(scheme, netloc, user_agent, timeout):
 
 
 def detect_scheme(netloc, opener, timeout, user_agent):
+    """Try https:// then http://, picking the first one that's genuinely usable.
+
+    A redirect response alone isn't proof a scheme works: if a candidate's
+    only response is a redirect back to the *other* candidate scheme (same
+    netloc), that doesn't count as reachable -- it's just bouncing you to
+    the scheme we're either about to try, or already found unusable.
+    """
     for scheme in ("https", "http"):
+        other_scheme = "http" if scheme == "https" else "https"
         test_url = f"{scheme}://{netloc}/"
         req = urllib.request.Request(test_url, method="HEAD", headers={"User-Agent": user_agent})
         try:
             opener.open(req, timeout=timeout).close()
-            return scheme
-        except urllib.error.HTTPError:
-            return scheme  # we connected and got a real HTTP response
+            return scheme  # definitive 2xx
+        except urllib.error.HTTPError as e:
+            status = e.code
+            location = e.headers.get("Location") if e.headers else None
+            e.close()
+            if status in REDIRECT_CODES and location:
+                resolved = urllib.parse.urlsplit(urllib.parse.urljoin(test_url, location))
+                if resolved.scheme == other_scheme and resolved.netloc == netloc:
+                    continue  # bounces straight to the other candidate -- not proof this works
+            return scheme  # a definitive status (4xx/5xx, or a redirect elsewhere)
         except (urllib.error.URLError, OSError, TimeoutError):
             continue
     return None
