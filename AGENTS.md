@@ -27,6 +27,16 @@ project grows.
   referring pages with none lost — i.e. the lock around the
   check-then-set-queued flag in `discover()` isn't racy under real
   concurrency, not just by code inspection.
+- Second full Acceptance-checklist pass (triggered by a real failure against
+  www.substance.net — see "Networking behaviour" below): every line in the
+  checklist re-verified against fresh fixtures, one item per line, with
+  server-log or synthetic-fixture evidence rather than inference. Found and
+  fixed four real bugs in the process (three from the triggering
+  investigation, one new): see the `error_detail` / `detect_scheme` /
+  redirect-chain / base-URL entries under "Key design decisions" below. Every
+  fix was re-verified against the full existing test suite afterward
+  (small fixture, 300-page dedup fixture at `--threads 30/60`, Ctrl-C) to
+  confirm no regressions.
 
 ## File structure
 - `404scanner.py` — the entire tool.
@@ -117,6 +127,61 @@ project grows.
   Ctrl-C, because POSIX shells set `SIGINT` to ignored for such background
   jobs — that's a shell-scripting artefact, not scanner behaviour. Test via a
   real terminal Ctrl-C, or a `subprocess.Popen` + `send_signal` harness.
+- **Underlying exception detail:** connection-level failures (`timeout`,
+  `connection-error`) used to bucket away the actual exception, leaving no
+  way to distinguish e.g. a DNS failure from a TLS handshake failure from a
+  plain connection refusal. `perform_fetch` now raises a `FetchConnectionError`
+  carrying the original exception (plus whatever redirect chain/URL/method it
+  had reached), and `fetch_with_retries` classifies it into
+  `(timeout|connection-error, detail)`. `error_detail` is synthesized (not
+  exception-derived) for `too-many-redirects`, since that's a policy stop,
+  not a raised exception. Per the spec's "regardless of format" wording under
+  "Report contents", `error_detail` is surfaced in **all four** report
+  formats (not just JSON) and appended to `-vvv` lines — narrower than the
+  literal trigger prompt ("in the JSON report and at -vvv") but matching the
+  actual spec section it points at.
+- **Redirect chain on connection failure:** `fetch_with_retries`'s
+  retry-exhausted fallback used to unconditionally reset the reported
+  redirect chain to `[]`, discarding any hops genuinely followed before the
+  final failure. Fixed via the same `FetchConnectionError` carrying partial
+  `chain`/`current_url`/`current_method` state out of `perform_fetch`'s
+  redirect loop. Verified against a real repro: an HTTP endpoint that 301s to
+  an HTTPS listener whose TLS handshake fails — the report now shows
+  `redirects=1` and the real SSL error message instead of `redirects=0` and a
+  bare `connection-error`.
+- **`detect_scheme()` redirect-back-to-failed-scheme:** previously accepted
+  a scheme as "working" purely because *some* HTTP response came back,
+  without checking where a redirect pointed — so a site where `http://`
+  301s straight to `https://`, and `https://` fails to connect, had `http`
+  picked as "working" even though neither scheme was actually usable. Fixed:
+  a redirect is only accepted as proof of reachability if it doesn't resolve
+  to the *other* candidate scheme on the same netloc; if it does, that
+  candidate is treated the same as a connection failure. Applied
+  unconditionally regardless of try order (not just "when the other scheme
+  already failed") since https is always tried first — this also handles the
+  rarer symmetric case (https redirecting to http on the very first attempt)
+  for free, and is simpler than tracking per-scheme failure state. Verified
+  against `/tmp/redirect_scheme_fixture` (a single plain-HTTP port whose only
+  response is a 301 to `https://<same netloc>/`, which fails TLS
+  immediately since it's not actually a TLS listener): before the fix,
+  `detect_scheme()` picked `http` anyway; after, the target is correctly
+  reported unreachable (exit 2).
+- **Relative-link base URL bug (found during this round, not one of the
+  three trigger items):** `process_item()` was passing the *pre-redirect*
+  queued URL into `parse_and_enqueue()` as the base for resolving relative
+  `href`/`src` values, instead of `result["final_url"]` — the URL the HTML
+  body was actually served from after `perform_fetch` followed any
+  redirects. Any crawled page reached via a redirect (e.g. a directory
+  request like `/pages` getting a standard 301 to `/pages/`) had its
+  relative links resolved against the wrong base, silently corrupting both
+  the resolved URL and its scope classification (children of `/pages/` were
+  computed as siblings of `/pages` and misclassified as off-site). Found
+  while re-verifying the `--check-offsite` checklist item against a sub-path
+  target on the 300-page fixture — nearly the whole site came back
+  misclassified. Fixed by using `result["final_url"]` (falling back to the
+  original URL when absent, e.g. on a non-redirected fetch) as the base.
+  Re-verified against the dedup/thread-safety stress test too (zero
+  duplicate fetches, unaffected).
 
 ## How to run
 See `README.md` for full installation-free usage instructions and examples —
@@ -150,7 +215,8 @@ a chance of surfacing.
 
 ## Known limitations / TODO
 - No `<base href>` tag support — relative URLs are always resolved against
-  the fetching page's own URL.
+  the fetching page's own final URL (post-redirect, if any — see the
+  relative-link base URL fix above), never a page-declared `<base>`.
 - HTML bodies are capped at 2MB (`MAX_BODY_BYTES`) when read for parsing;
   content beyond that is silently truncated before feeding to the parser.
 - `srcset` parsing takes the URL from each comma-separated candidate and
@@ -178,3 +244,17 @@ a chance of surfacing.
   rebuilding it when a testing gap turns up, commit incrementally per
   checklist item, and treat a full rebuild as a deliberate separate
   experiment rather than a default response.
+- 2026-08-18 — Second Acceptance-checklist pass, triggered by a real failure
+  against www.substance.net (http:// redirecting straight back to an
+  unreachable https://). Every checklist line re-verified fresh; found and
+  fixed four bugs: connection-level failures discarding the underlying
+  exception message, the redirect chain being reset to `[]` on
+  retry-exhausted failure, `detect_scheme()` accepting a scheme whose only
+  response redirected back to the other already-failed scheme, and (found
+  independently during this pass) relative links being resolved against the
+  pre-redirect URL instead of the final one. Each fix committed separately
+  and re-verified against the full existing suite (small fixture, 300-page
+  dedup fixture at `--threads 30/60`, Ctrl-C). No `PROMPT.404analyser.md`
+  changes needed on my part — the spec was already updated with the new
+  Protocol detection rule, Networking behaviour requirements, and checklist
+  items before this session started.
