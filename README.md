@@ -17,7 +17,7 @@ codes, timeouts, connection errors, and redirect loops.
 There's no install step — it's a single script:
 
 ```
-curl -O https://raw.githubusercontent.com/<you>/<repo>/main/404scanner.py
+curl -O https://raw.githubusercontent.com/404-HumanNotFound/website-analyser-tools/main/404scanner.py
 python3 404scanner.py --help
 ```
 
