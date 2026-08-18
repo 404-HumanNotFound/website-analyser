@@ -211,8 +211,31 @@ def build_opener():
     return urllib.request.build_opener(ManualRedirectHandler)
 
 
+class FetchConnectionError(Exception):
+    """A connection-level failure inside perform_fetch's redirect loop.
+
+    Carries whatever redirect progress had already been made (chain,
+    in-flight URL/method) so a caller can report it instead of losing it.
+    """
+
+    def __init__(self, original, chain, current_url, current_method):
+        self.original = original
+        self.chain = chain
+        self.current_url = current_url
+        self.current_method = current_method
+        super().__init__(str(original))
+
+
+def classify_connection_error(exc):
+    """Bucket a connection-level exception into ('timeout'|'connection-error', detail)."""
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    error_type = "timeout" if isinstance(reason, (TimeoutError, socket.timeout)) else "connection-error"
+    return error_type, str(exc)
+
+
 def perform_fetch(url, method, opener, timeout, max_redirects, user_agent, read_body=False):
-    """Single attempt (no retry). Returns a result dict or raises on
+    """Single attempt (no retry). Returns a result dict, or raises
+    FetchConnectionError (carrying any redirect progress made so far) on a
     connection-level failure (timeout / connection error)."""
     chain = []
     current_url = url
@@ -236,6 +259,8 @@ def perform_fetch(url, method, opener, timeout, max_redirects, user_agent, read_
             headers = e.headers
             content_type = (headers.get("Content-Type", "") or "") if headers else ""
             e.close()
+        except (urllib.error.URLError, OSError, TimeoutError, socket.timeout) as e:
+            raise FetchConnectionError(e, chain, current_url, current_method) from e
 
         if current_method == "HEAD" and status in (405, 501):
             current_method = "GET"
@@ -245,42 +270,46 @@ def perform_fetch(url, method, opener, timeout, max_redirects, user_agent, read_
             loc = headers.get("Location") if headers else None
             if not loc:
                 return {"status": status, "chain": chain, "final_url": current_url,
-                        "method": current_method, "content_type": content_type, "body": body}
+                        "method": current_method, "content_type": content_type, "body": body,
+                        "error_detail": ""}
             chain.append(current_url)
             if len(chain) > max_redirects:
+                detail = f"exceeded --max-redirects={max_redirects} (stopped at {current_url})"
                 return {"status": "too-many-redirects", "chain": chain, "final_url": current_url,
-                        "method": current_method, "content_type": content_type, "body": body}
+                        "method": current_method, "content_type": content_type, "body": body,
+                        "error_detail": detail}
             current_url = urllib.parse.urljoin(current_url, loc)
             continue
 
         return {"status": status, "chain": chain, "final_url": current_url,
-                "method": current_method, "content_type": content_type, "body": body}
+                "method": current_method, "content_type": content_type, "body": body,
+                "error_detail": ""}
 
 
 def fetch_with_retries(url, method, opener, timeout, max_redirects, user_agent, retries,
                         read_body=False):
     attempts = 0
     error_type = "connection-error"
+    error_detail = ""
+    chain = []
+    last_url = url
+    last_method = method
     while True:
         try:
             result = perform_fetch(url, method, opener, timeout, max_redirects, user_agent,
                                     read_body=read_body)
             result["retries_used"] = attempts
             return result
-        except (TimeoutError, socket.timeout):
-            error_type = "timeout"
-        except urllib.error.URLError as e:
-            reason = e.reason
-            if isinstance(reason, (TimeoutError, socket.timeout)):
-                error_type = "timeout"
-            else:
-                error_type = "connection-error"
-        except OSError:
-            error_type = "connection-error"
+        except FetchConnectionError as fce:
+            chain = fce.chain
+            last_url = fce.current_url
+            last_method = fce.current_method
+            error_type, error_detail = classify_connection_error(fce.original)
 
         if attempts >= retries:
-            return {"status": error_type, "chain": [], "final_url": url, "method": method,
-                    "content_type": "", "body": b"", "retries_used": attempts}
+            return {"status": error_type, "chain": chain, "final_url": last_url,
+                    "method": last_method, "content_type": "", "body": b"",
+                    "retries_used": attempts, "error_detail": error_detail}
         attempts += 1
 
 
@@ -330,6 +359,7 @@ class ResultEntry:
     redirect_chain: list = field(default_factory=list)
     elapsed: float = 0.0
     retries: int = 0
+    error_detail: str = ""
 
 
 class Crawler:
@@ -439,6 +469,7 @@ class Crawler:
             entry.redirect_chain = result.get("chain", [])
             entry.elapsed = elapsed
             entry.retries = result.get("retries_used", 0)
+            entry.error_detail = result.get("error_detail", "")
             self.checked_count += 1
             is_issue = self.classify_error(entry.status)
             if is_issue:
@@ -489,6 +520,9 @@ class Crawler:
             chain = result.get("chain") or []
             extra = f" method={result.get('method')} redirects={len(chain)} time={elapsed:.3f}s retries={result.get('retries_used', 0)}"
             line += extra
+            detail = result.get("error_detail")
+            if detail:
+                line += f" detail={detail!r}"
         print(line)
 
     def run(self):
@@ -544,6 +578,7 @@ def entry_to_dict(e):
         "referrers": sorted(e.referrers),
         "response_time": round(e.elapsed, 4),
         "retries": e.retries,
+        "error_detail": e.error_detail or None,
     }
 
 
@@ -575,6 +610,8 @@ def render_text(report, output_mode):
         refs = ", ".join(sorted(e.referrers)) or "(start URL)"
         lines.append(f"[{fmt_status(e.status)}] {e.url} ({e.rtype}, {scope})")
         lines.append(f"    linked from: {refs}")
+        if e.error_detail:
+            lines.append(f"    detail: {e.error_detail}")
     return "\n".join(lines)
 
 
@@ -596,7 +633,8 @@ def render_json(report, output_mode):
 def render_csv(report, output_mode):
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["is_issue", "url", "status", "type", "scope", "method", "referrers"])
+    writer.writerow(["is_issue", "url", "status", "type", "scope", "method", "referrers",
+                      "error_detail"])
     rows = report["all"] if output_mode == "full" else report["issues"]
     issue_urls = {e.url for e in report["issues"]}
     for e in rows:
@@ -608,6 +646,7 @@ def render_csv(report, output_mode):
             "in-scope" if e.in_scope else "off-site",
             e.method,
             "; ".join(sorted(e.referrers)),
+            e.error_detail,
         ])
     return buf.getvalue()
 
@@ -616,13 +655,14 @@ def render_html(report, output_mode):
     def row(e, is_issue):
         scope = "in-scope" if e.in_scope else "off-site"
         refs = html_escape(", ".join(sorted(e.referrers)))
+        detail = html_escape(e.error_detail) if e.error_detail else ""
         cls = "issue" if is_issue else "ok"
         return (f"<tr class='{cls}'><td>{html_escape(fmt_status(e.status))}</td>"
                 f"<td>{html_escape(e.url)}</td><td>{html_escape(e.rtype)}</td>"
-                f"<td>{scope}</td><td>{refs}</td></tr>")
+                f"<td>{scope}</td><td>{refs}</td><td>{detail}</td></tr>")
 
     issue_urls = {e.url for e in report["issues"]}
-    issue_rows = "\n".join(row(e, True) for e in report["issues"]) or "<tr><td colspan='5'>None</td></tr>"
+    issue_rows = "\n".join(row(e, True) for e in report["issues"]) or "<tr><td colspan='6'>None</td></tr>"
 
     all_section = ""
     if output_mode == "full":
@@ -630,7 +670,7 @@ def render_html(report, output_mode):
         all_section = f"""
         <h2>All checked URLs</h2>
         <table>
-          <tr><th>Status</th><th>URL</th><th>Type</th><th>Scope</th><th>Referrers</th></tr>
+          <tr><th>Status</th><th>URL</th><th>Type</th><th>Scope</th><th>Referrers</th><th>Detail</th></tr>
           {all_rows}
         </table>
         """
@@ -649,7 +689,7 @@ tr.issue {{ background: #fdd; }}
 Resources checked: {report['resources_checked']} | Issues found: {len(report['issues'])}</p>
 <h2>Issues</h2>
 <table>
-  <tr><th>Status</th><th>URL</th><th>Type</th><th>Scope</th><th>Referrers</th></tr>
+  <tr><th>Status</th><th>URL</th><th>Type</th><th>Scope</th><th>Referrers</th><th>Detail</th></tr>
   {issue_rows}
 </table>
 {all_section}
