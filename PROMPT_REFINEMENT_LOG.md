@@ -27,10 +27,10 @@ scope/off-site rules (including the sub-path "anything above is off-site"
 behavior), networking behavior, verbosity levels, report contents, and the
 testing/refinement loop.
 
-## 2026-08-18 — v2: Parameterize `--resource-types`
+## 2026-08-18 — v2: Parameterise `--resource-types`
 **Trigger:** Human reflection — the "everything incl. iframes/embeds" answer
 had been baked in as a fixed default rather than treated as a flag, unlike
-report format which was already parameterized.
+report format which was already parameterised.
 
 **Change:** `--resource-types` reworked into named presets (`links`,
 `links+images`, `standard`, `all`) plus a custom comma list, so any subset is
@@ -68,3 +68,56 @@ it would silently go stale the next time the spec changed.
 It deliberately stays minimal — test methodology, doc upkeep, and the
 stdlib-only constraint are already covered by the refinement loop later in
 the file, so the kickoff message doesn't restate them.
+
+## 2026-08-18 — v6: Testing gap — thread-safety of the visited-set unverified
+**Trigger:** Human question, after v1 was reported implemented and tested,
+asking whether the visited-set's thread-safety under `--threads` had actually
+been verified, and whether testing had gone beyond a handful of pages. It
+hadn't: the initial testing pass used a dozen-URL fixture at default thread
+count and never exercised concurrent contention on the dedup lock, despite
+the refinement loop's step 3 explicitly calling for "a reasonable speed with
+`--threads 10` on a few hundred pages" before considering the loop done.
+
+**Change:** No change to `PROMPT.404analyser.md` — this was a gap in
+following the existing testing loop, not a scope or requirement gap. Closed
+by building a second fixture (300 pages, all cross-linking to the same 5
+"hot" URLs specifically to maximise lock contention on the crawler's
+discover-and-dedup step) plus a request-logging test server, then running at
+`--threads 30` and `--threads 60` across 4 repeated runs. Confirmed zero
+duplicate fetches and no lost referrers each time. Recorded in `AGENTS.md`.
+
+## 2026-08-18 — v7: Testing gap — verbosity levels untested, stacking bug found
+**Trigger:** Human question pointing out that `-v`/`-vv`/`-vvv` verbosity
+output was never actually exercised or shown in the testing report, despite
+being part of the spec's CLI surface.
+
+**Change:** No change to `PROMPT.404analyser.md` — again a testing-process
+gap, not a scope change. Testing each level individually against the fixture
+server surfaced a real implementation bug: `-vv` and `-vvv` silently dropped
+the running-total info that `-v` alone provides, instead of including it —
+violating the spec's "Stackable (`-vv` implies `-v`)" requirement. Fixed by
+folding the running total into each per-URL line at `-vv` and above (rather
+than trying to interleave a `\r`-overwriting line with newline-terminated
+per-URL lines, which wouldn't render sensibly). Re-verified all three levels
+plus the no-flag case against the fixture server. Recorded in `AGENTS.md`.
+
+## 2026-08-18 — v8: Explicit, enumerated acceptance checklist
+**Trigger:** During implementation, Claude Code's own completion report
+covered most of the spec convincingly but silently omitted two required test
+items (thread-safety under concurrency, and the individual verbosity levels)
+without flagging the gap. On threading, once asked directly, CC built a
+proper adversarial fixture (306 pages, high lock contention, a
+request-logging server, repeated runs) and confirmed it was solid. On
+verbosity, once asked, it turned out only `-vv` had actually been exercised —
+`-v` and `-vvv` had not. Caught by the human re-checking the report against
+the spec line by line, not by CC self-auditing. The old instruction —
+"confirm behaviour matches every section above" — was too open-ended to make
+a partial pass visible.
+
+**Change:** Added an explicit **Acceptance checklist** section: one checkbox
+per CLI flag and core behaviour, phrased as a specific testable claim (e.g.
+each verbosity level individually, each report format individually, each
+resource-type preset individually), with an instruction to report pass/fail/
+not-tested per line rather than in prose, and to prefer inspectable test
+artefacts over narrated claims. The testing/refinement loop now points at
+this checklist instead of a general "confirm the spec" instruction.

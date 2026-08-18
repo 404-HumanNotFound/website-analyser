@@ -93,7 +93,7 @@ If `TARGET` has no scheme, try `https://` first. If that fails to *connect*
 | `--retries N` | 1 | Retries on connection failure/timeout before marking as an error (not applied to a clean 4xx/5xx — that's already definitive). |
 | `--max-redirects N` | 5 | Redirect chains longer than this count as an error. |
 | `--user-agent STRING` | normal browser-style UA | Sent with every request. |
-| `--respect-robots` / `--ignore-robots` | respect | Whether to honor `robots.txt` on the target host when deciding what to crawl. |
+| `--respect-robots` / `--ignore-robots` | respect | Whether to honour `robots.txt` on the target host when deciding what to crawl. |
 | `--delay SECONDS` | 0 | Fixed delay each thread waits between its own requests (politeness / rate limit). |
 
 ### Verbosity
@@ -107,7 +107,7 @@ If `TARGET` has no scheme, try `https://` first. If that fails to *connect*
 - `1`: completed, issues found.
 - `2`: could not reach the target at all (both protocols failed, DNS failure, etc.).
 
-## Networking behavior
+## Networking behaviour
 - Try `HEAD` first; if the server returns 405/501 or otherwise misbehaves on
   HEAD, fall back to `GET` for that URL.
 - Follow redirects up to `--max-redirects`; evaluate the *final* status code
@@ -119,7 +119,7 @@ If `TARGET` has no scheme, try `https://` first. If that fails to *connect*
 
 ## Resource types
 `--resource-types` controls what gets checked beyond `<a href>` links. It's a
-runtime parameter, not a fixed behavior — accepts either a named preset or a
+runtime parameter, not a fixed behaviour — accepts either a named preset or a
 custom comma-separated list of individual types.
 
 Presets (each includes everything in the one above it):
@@ -142,22 +142,72 @@ output-mode, also include every URL successfully checked with its status. In
 `summary` mode, include only the issues plus final counts (pages scanned,
 resources checked, issues found, run time).
 
+## Acceptance checklist
+This replaces "confirm behaviour matches the spec" with something that can't be
+partially done without it being visible. Every line is an individually
+testable claim — work through all of them with a real test run, not by
+reasoning about the code. Where a behaviour has multiple levels or modes
+(verbosity, resource-type presets, report formats), test each one
+individually — one passing example does not stand in for the others.
+
+When reporting status, go line by line: pass, fail, or not tested. A prose
+summary that doesn't map onto every line here is not sufficient, and folding
+an untested item silently into "everything works" is worse than reporting it
+as untested. Prefer an inspectable artifact (a saved test script, fixture, or
+server log, per the threading test precedent) over a narrated claim — note
+where each artifact lives.
+
+**CLI flags**
+- [ ] `--check-offsite` off (default): off-site links are recorded as skipped, never fetched.
+- [ ] `--check-offsite` on: off-site links are fetched once for status, never crawled further.
+- [ ] `--depth 0`: only the target page itself is scanned.
+- [ ] `--depth N` (N>0): recursion stops at exactly N levels.
+- [ ] `--depth` unset: recursion is unbounded (limited only by scope + visited-set).
+- [ ] `--threads`: zero duplicate fetches across a run, verified against a request-logging server (not "it didn't crash"), at two different thread counts, repeated more than once to rule out a lucky run.
+- [ ] `-v` alone: running total of pages/issues as the run progresses; no per-URL lines.
+- [ ] `-vv` alone: adds a per-URL line as each thread finishes (thread id, URL, status), and `-v`'s running total is still present.
+- [ ] `-vvv` alone: adds full per-request detail (method, redirect chain, response time, retries), and `-v`/`-vv` output is still present.
+- [ ] No verbosity flag: only the final summary prints — nothing during the run.
+- [ ] `--output-mode summary`: only final counts + issues, no per-URL success log.
+- [ ] `--output-mode full`: every issue shown as found, plus the summary.
+- [ ] `--report` + each of `--report-format text/json/csv/html` individually: file written, contents match the format and the active `--output-mode`.
+- [ ] `--error-codes` with a custom spec: a code outside the spec is confirmed NOT flagged, not just that in-spec codes are.
+- [ ] `--resource-types`: each preset (`links`, `links+images`, `standard`, `all`) and one custom list produce different, correct check counts on the same fixture page.
+- [ ] `--exclude`: a matching URL is skipped entirely (never fetched — check the server log); two patterns at once both apply.
+- [ ] `--timeout`: a deliberately slow/unresponsive endpoint is marked as a timeout at roughly the configured value.
+- [ ] `--retries`: a flaky endpoint is retried the configured number of times before being marked an error.
+- [ ] `--max-redirects`: a chain longer than the limit is an error; one within the limit is followed and evaluated on final status.
+- [ ] `--user-agent`: the configured string is actually sent — confirmed via server log, not assumed from the code.
+- [ ] `--respect-robots` (default): a robots.txt-disallowed path is not crawled.
+- [ ] `--ignore-robots`: the same disallowed path IS crawled.
+- [ ] `--delay`: a measurable pause exists between one thread's own consecutive requests.
+
+**Core behaviours**
+- [ ] Protocol detection: bare hostname tries `https://` first, falls back to `http://` only on a genuine connection failure, not a 4xx/5xx.
+- [ ] Scope: a link to a path outside the given sub-path is off-site and not crawled, even on the same host.
+- [ ] Scope: a link to a different host is off-site.
+- [ ] HEAD-then-GET fallback: a URL rejecting HEAD (405/501) is retried with GET and checked correctly.
+- [ ] `mailto:`, `tel:`, `javascript:`, and `#fragment`-only links are skipped without making a request.
+- [ ] Exit code `0` on a run with zero issues.
+- [ ] Exit code `1` on a run with at least one issue.
+- [ ] Exit code `2` when the target is unreachable on both protocols.
+- [ ] Ctrl-C: partial results print, process exits non-zero, nothing hangs.
+
 ## Testing / refinement loop for Claude Code
 1. Implement against this spec.
-2. Run it against a real site you have permission to scan, or a small local
-   HTTP server (`python3 -m http.server`) serving a fixture page with: a few
-   good links, a few 404s, a redirect loop, one off-site link, and one link
-   outside the target sub-path. Confirm behavior matches every section above.
-3. Fix, re-run, repeat until it completes cleanly with correct results and no
-   stack traces, at a reasonable speed with `--threads 10` on a few hundred
-   pages.
+2. Work through the **Acceptance checklist** above with real test runs — see
+   that section for how to report results. Use a fixture large enough for the
+   claim being tested (the "few hundred pages" bar exists specifically because
+   concurrency bugs don't show up on a dozen-URL fixture).
+3. Fix, re-run, repeat until every checklist line passes with no stack traces,
+   at a reasonable speed with `--threads 10` on a few hundred pages.
 4. Update `AGENTS.md` with any decisions made or limitations discovered during
    implementation.
 5. If this spec needed changing to get there, append an entry to
    `PROMPT_REFINEMENT_LOG.md` describing the trigger and the change before
    moving on.
 6. Create and maintain `README.md` — the user-facing doc (installation/requirements,
-   usage synopsis, full options reference, examples, exit codes, license). Keep
+   usage synopsis, full options reference, examples, exit codes, licence). Keep
    it separate from `AGENTS.md`: README is for someone using the tool, AGENTS.md
    is for the agent working on the code. Update README whenever a flag is added,
    renamed, or its default changes.
