@@ -24,13 +24,13 @@ asked and answered before drafting:
 
 **Change:** First draft of `PROMPT.404analyser.md` and `AGENTS.md` — full CLI,
 scope/off-site rules (including the sub-path "anything above is off-site"
-behavior), networking behavior, verbosity levels, report contents, and the
+behaviour), networking behaviour, verbosity levels, report contents, and the
 testing/refinement loop.
 
-## 2026-08-18 — v2: Parameterise `--resource-types`
+## 2026-08-18 — v2: Parameterize `--resource-types`
 **Trigger:** Human reflection — the "everything incl. iframes/embeds" answer
 had been baked in as a fixed default rather than treated as a flag, unlike
-report format which was already parameterised.
+report format which was already parameterized.
 
 **Change:** `--resource-types` reworked into named presets (`links`,
 `links+images`, `standard`, `all`) plus a custom comma list, so any subset is
@@ -43,7 +43,7 @@ end-user documentation territory (a "How to run" section) that belonged in a
 `README.md` instead, which didn't exist yet.
 
 **Change:** Added `README.md` (install/requirements, usage, full options
-table, examples, exit codes, license placeholder) as the user-facing doc.
+table, examples, exit codes, licence placeholder) as the user-facing doc.
 Trimmed `AGENTS.md`'s "How to run" section to defer to README instead of
 duplicating it. Added a step to the refinement loop instructing Claude Code to
 create and keep `README.md` current as the CLI evolves.
@@ -121,3 +121,50 @@ resource-type preset individually), with an instruction to report pass/fail/
 not-tested per line rather than in prose, and to prefer inspectable test
 artefacts over narrated claims. The testing/refinement loop now points at
 this checklist instead of a general "confirm the spec" instruction.
+
+## 2026-08-18 — v9: Checklist wording fix — `--check-offsite` off item was unverifiable
+**Trigger:** First read of the actual `404scanner.py` source against the
+checklist. The `--check-offsite` off item claimed off-site links are
+"recorded as skipped" — but `discover()` returns before ever adding an entry
+for them, so nothing exists to point to as evidence, at any verbosity level.
+The checklist line as written couldn't actually be satisfied by any output
+the tool produces, which defeats the point of the checklist. Not a code bug —
+a wording mismatch between the checklist and the (reasonable) implementation.
+
+**Change:** Reworded the item to match how `--exclude` is already phrased:
+verified externally via server log (no request made) rather than via an
+internal record the tool doesn't keep. No implementation change requested.
+
+## 2026-08-18 — v10: Protocol-detection false positive, and silently discarded diagnostics
+**Trigger:** Human ran the implemented tool against a real site
+(`www.substance.net`) and got a confusing result: reported as
+`http://www.substance.net`, `connection-error`, target unreachable — despite
+the site being fully live and reachable over HTTPS from other clients.
+Investigation (verified by fetching the site directly) found two compounding
+implementation gaps, both real bugs rather than spec ambiguity:
+1. The site's `http://` 301-redirects straight back to `https://`, and this
+   client's `https://` specifically fails to complete a TLS handshake (most
+   likely bot-protection or a TLS fingerprint mismatch — a well-known
+   category of gotcha for Python's stdlib `ssl`/`urllib`). `detect_scheme()`
+   treated "got an HTTP response" as proof `http` was reachable without
+   checking that the response was a redirect back to the scheme that had
+   already failed — so it committed to a scheme that was never actually
+   usable.
+2. When the real crawl then followed that redirect and hit the same TLS
+   failure, the error was bucketed into a generic `connection-error` with no
+   underlying detail, and the redirect chain that had actually been followed
+   was reset to empty on the final retry-exhausted failure — destroying the
+   two pieces of information that would have made the failure
+   self-explanatory instead of looking like a mystery bug.
+
+**Change:** Tightened "Protocol detection" to require that a redirect back to
+an already-failed candidate scheme doesn't count as that scheme being
+reachable. Added two new requirements to "Networking behaviour": the
+underlying exception detail must be captured and surfaced (not just the
+categorical type), and partial redirect-chain progress must survive an
+eventual failure rather than being discarded. Extended "Report contents" to
+require the failure detail actually appears in the report. Added matching
+Acceptance checklist items, including a fixture-based test for the exact
+redirect-back-to-failed-scheme scenario, so this class of bug is caught by
+the checklist next time rather than requiring a human to hit a real flaky
+site again.
