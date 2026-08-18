@@ -1,5 +1,21 @@
 # 404scanner.py — Build Prompt for Claude Code
 
+> Spec history: see `PROMPT_REFINEMENT_LOG.md` for why this file looks the way
+> it does. Append an entry there any time this file changes — including
+> changes Claude Code makes on its own after hitting a real limitation during
+> implementation.
+
+## How to start
+With `CLAUDE.md`, `AGENTS.md`, this file, and `PROMPT_REFINEMENT_LOG.md` in
+the project directory, the first message to Claude Code only needs to be:
+
+> Implement 404scanner.py per PROMPT.404analyser.md, following the testing
+> and refinement loop at the end of this file.
+
+Nothing else needs handing over verbally — test methodology, documentation
+upkeep, and the stdlib-only constraint are already part of the spec below,
+not a separate instruction set kept elsewhere.
+
 ## Goal
 Build a single self-contained Python 3 script named `404scanner.py` that recursively
 crawls a website starting from a given URL, checks every link and embedded resource
@@ -137,12 +153,15 @@ resources checked, issues found, run time).
    pages.
 4. Update `AGENTS.md` with any decisions made or limitations discovered during
    implementation.
-5. Create and maintain `README.md` — the user-facing doc (installation/requirements,
+5. If this spec needed changing to get there, append an entry to
+   `PROMPT_REFINEMENT_LOG.md` describing the trigger and the change before
+   moving on.
+6. Create and maintain `README.md` — the user-facing doc (installation/requirements,
    usage synopsis, full options reference, examples, exit codes, license). Keep
    it separate from `AGENTS.md`: README is for someone using the tool, AGENTS.md
    is for the agent working on the code. Update README whenever a flag is added,
    renamed, or its default changes.
-6. Do not add third-party dependencies to solve a problem — solve it with
+7. Do not add third-party dependencies to solve a problem — solve it with
    stdlib, or flag the limitation back instead of silently reaching for
    `pip install`.
 

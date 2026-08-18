@@ -18,6 +18,7 @@ project grows.
 ## File structure
 - `404scanner.py` — the entire tool.
 - `PROMPT.404analyser.md` — build/refinement spec, source of truth for behavior.
+- `PROMPT_REFINEMENT_LOG.md` — history of edits to the spec itself, and why.
 - `AGENTS.md` — this file (agent-facing facts/decisions/testing process).
 - `README.md` — user-facing docs (install, usage, examples). Keep in sync with the CLI as it evolves.
 
@@ -74,3 +75,4 @@ expectations before testing against a real remote site.
   `links+images`, `standard`, `all`) plus a custom comma list.
 - 2026-08-18 — Added `README.md` as the user-facing doc; AGENTS.md now
   defers to it for usage instructions instead of duplicating them.
+
