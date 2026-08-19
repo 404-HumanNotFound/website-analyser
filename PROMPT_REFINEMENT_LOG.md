@@ -195,3 +195,20 @@ alongside `src`/`srcset`. Added two matching Acceptance checklist items. The
 lazy-load list is intentionally bounded — sites using an unlisted convention
 are a documented known limitation, not something to chase indefinitely.
 
+## 2026-08-18 — v12: `data:` leak persisted via a sibling code path (`srcset`)
+**Trigger:** Human re-tested against the same real site after (reportedly)
+applying the v11 fix, and the identical symptom recurred — data-URI SVG
+markup turned into a garbage 404 path — on a different page. Hypothesis:
+lazy-load implementations commonly place the placeholder in *both* `src` and
+`srcset`; if the v11 fix was applied at the `src` extraction site only,
+`srcset`'s separate comma-list-candidate parsing would carry the exact same
+bug untouched. Not yet confirmed against the actual code — this entry
+documents the spec tightening either way, since it's the correct requirement
+regardless of which specific site was missed.
+
+**Change:** Added a requirement to Networking behaviour that fetchability
+filtering (`data:` and the rest) must live in exactly one function every
+extraction path calls, rather than being patched into individual attribute
+sites — naming the src-vs-srcset split as the concrete failure mode found in
+practice. Added a checklist item specifically requiring the `data:` skip be
+verified against a `srcset` placeholder, not just `src`.

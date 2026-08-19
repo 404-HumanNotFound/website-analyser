@@ -123,10 +123,6 @@ as "working" when neither scheme was genuinely usable.)
   against `--error-codes`.
 - Thread-safe: a shared visited-set (with lock) ensures no URL is fetched twice
   in the same run, even under concurrency.
-<<<<<<< HEAD
-- Skip `mailto:`, `tel:`, `javascript:`, and pure `#fragment` links without
-  making a request.
-=======
 - Skip `mailto:`, `tel:`, `javascript:`, `data:`, and pure `#fragment` links
   without making a request. `data:` matters specifically: a `data:` URI (e.g.
   an inline SVG/base64 lazy-load placeholder in `<img src>`) must be
@@ -136,7 +132,6 @@ as "working" when neither scheme was genuinely usable.)
   then gets reported as a phantom 404 (found via a real lazyload placeholder
   whose inline SVG markup was being percent-encoded and joined onto the
   target host as if it were a relative path).
->>>>>>> 66012d2 (Updated the Prompt and logs)
 - Never discard the underlying failure reason. When a fetch ends in
   `timeout`, `connection-error`, or `too-many-redirects`, capture the
   original exception's message alongside the categorical type — the category
@@ -147,6 +142,14 @@ as "working" when neither scheme was genuinely usable.)
   timeout or connection-error, not just a clean status) must still appear in
   that entry's redirect chain — retrying or giving up must not silently
   reset progress that was actually made.
+- URL-fetchability filtering (`data:`, `mailto:`, `tel:`, `javascript:`,
+  fragment-only) must live in exactly one function that *every* extraction
+  path calls before any relative-URL resolution — `<a href>`, `<img src>`,
+  each individual `<img srcset>` candidate, `<link href>`, `<script src>`,
+  `<iframe src>`/`<embed src>`/`<object data>`. Patching the check into one
+  attribute's extraction site and not a sibling one (e.g. fixing `src` but
+  leaving `srcset`'s separate comma-list parsing untouched) is precisely the
+  failure mode this exists to prevent — it was found happening in practice.
 
 ## Resource types
 `--resource-types` controls what gets checked beyond `<a href>` links. It's a
@@ -165,71 +168,6 @@ stylesheets, and iframes only — skipping images and scripts.
 
 Parsing is done with `html.parser.HTMLParser` — no third-party HTML parser.
 
-<<<<<<< HEAD
-## Report contents
-Regardless of format, each issue in the report includes: the broken URL, its
-status code (or error type — `timeout`, `connection-error`, `too-many-redirects`
-— plus the underlying exception detail behind that type, per "Networking
-behaviour" above), the page(s) that linked to it, and whether it was in-scope
-or off-site. In `full` output-mode, also include every URL successfully
-checked with its status. In `summary` mode, include only the issues plus
-final counts (pages scanned, resources checked, issues found, run time).
-
-## Acceptance checklist
-This replaces "confirm behaviour matches the spec" with something that can't be
-partially done without it being visible. Every line is an individually
-testable claim — work through all of them with a real test run, not by
-reasoning about the code. Where a behaviour has multiple levels or modes
-(verbosity, resource-type presets, report formats), test each one
-individually — one passing example does not stand in for the others.
-
-When reporting status, go line by line: pass, fail, or not tested. A prose
-summary that doesn't map onto every line here is not sufficient, and folding
-an untested item silently into "everything works" is worse than reporting it
-as untested. Prefer an inspectable artefact (a saved test script, fixture, or
-server log, per the threading test precedent) over a narrated claim — note
-where each artefact lives.
-
-**CLI flags**
-- [ ] `--check-offsite` off (default): off-site links are never fetched — no request is made (verify via server log, same as `--exclude`).
-- [ ] `--check-offsite` on: off-site links are fetched once for status, never crawled further.
-- [ ] `--depth 0`: only the target page itself is scanned.
-- [ ] `--depth N` (N>0): recursion stops at exactly N levels.
-- [ ] `--depth` unset: recursion is unbounded (limited only by scope + visited-set).
-- [ ] `--threads`: zero duplicate fetches across a run, verified against a request-logging server (not "it didn't crash"), at two different thread counts, repeated more than once to rule out a lucky run.
-- [ ] `-v` alone: running total of pages/issues as the run progresses; no per-URL lines.
-- [ ] `-vv` alone: adds a per-URL line as each thread finishes (thread id, URL, status), and `-v`'s running total is still present.
-- [ ] `-vvv` alone: adds full per-request detail (method, redirect chain, response time, retries), and `-v`/`-vv` output is still present.
-- [ ] No verbosity flag: only the final summary prints — nothing during the run.
-- [ ] `--output-mode summary`: only final counts + issues, no per-URL success log.
-- [ ] `--output-mode full`: every issue shown as found, plus the summary.
-- [ ] `--report` + each of `--report-format text/json/csv/html` individually: file written, contents match the format and the active `--output-mode`.
-- [ ] `--error-codes` with a custom spec: a code outside the spec is confirmed NOT flagged, not just that in-spec codes are.
-- [ ] `--resource-types`: each preset (`links`, `links+images`, `standard`, `all`) and one custom list produce different, correct check counts on the same fixture page.
-- [ ] `--exclude`: a matching URL is skipped entirely (never fetched — check the server log); two patterns at once both apply.
-- [ ] `--timeout`: a deliberately slow/unresponsive endpoint is marked as a timeout at roughly the configured value.
-- [ ] `--retries`: a flaky endpoint is retried the configured number of times before being marked an error.
-- [ ] `--max-redirects`: a chain longer than the limit is an error; one within the limit is followed and evaluated on final status.
-- [ ] `--user-agent`: the configured string is actually sent — confirmed via server log, not assumed from the code.
-- [ ] `--respect-robots` (default): a robots.txt-disallowed path is not crawled.
-- [ ] `--ignore-robots`: the same disallowed path IS crawled.
-- [ ] `--delay`: a measurable pause exists between one thread's own consecutive requests.
-
-**Core behaviours**
-- [ ] Protocol detection: bare hostname tries `https://` first, falls back to `http://` only on a genuine connection failure, not a 4xx/5xx.
-- [ ] Protocol detection: a candidate scheme whose only response is a redirect back to the *other*, already-failed candidate scheme is not accepted as reachable — test against a fixture where `http://` 301s to a deliberately-unreachable `https://`.
-- [ ] Connection-level failures (`timeout`, `connection-error`) include the underlying exception's message in the report, not just the bucketed category.
-- [ ] A fetch that fails after following one or more redirects still reports the hops it completed before failing — the chain is not reset to empty just because the overall attempt failed.
-- [ ] Scope: a link to a path outside the given sub-path is off-site and not crawled, even on the same host.
-- [ ] Scope: a link to a different host is off-site.
-- [ ] HEAD-then-GET fallback: a URL rejecting HEAD (405/501) is retried with GET and checked correctly.
-- [ ] `mailto:`, `tel:`, `javascript:`, and `#fragment`-only links are skipped without making a request.
-- [ ] Exit code `0` on a run with zero issues.
-- [ ] Exit code `1` on a run with at least one issue.
-- [ ] Exit code `2` when the target is unreachable on both protocols.
-- [ ] Ctrl-C: partial results print, process exits non-zero, nothing hangs.
-
-=======
 ### Lazy-loaded images
 Many sites serve a `data:` URI placeholder in `<img src>` and put the real
 image URL in a lazy-load attribute instead — `src` is only ever the
@@ -302,13 +240,13 @@ where each artefact lives.
 - [ ] HEAD-then-GET fallback: a URL rejecting HEAD (405/501) is retried with GET and checked correctly.
 - [ ] `mailto:`, `tel:`, `javascript:`, and `#fragment`-only links are skipped without making a request.
 - [ ] `data:` URIs (wherever found — `src`, `srcset`, or any other extracted attribute) are never fetched and never resolved as a relative path against the page URL — verify against a real lazyload-style placeholder, not a synthetic one.
+- [ ] The `data:` skip applies uniformly across every extraction path, specifically including `srcset` candidates — not just `src`. Verify against a fixture (or real page) where the placeholder appears in `srcset`, since this is the exact case that leaked through previously.
 - [ ] Lazy-loaded images: an `<img>` with a `data:` placeholder in `src` and the real URL in `data-src`/`data-original`/`data-orig-src`/`data-lazy-src` gets that real URL checked, not silently skipped or turned into a phantom 404.
 - [ ] Exit code `0` on a run with zero issues.
 - [ ] Exit code `1` on a run with at least one issue.
 - [ ] Exit code `2` when the target is unreachable on both protocols.
 - [ ] Ctrl-C: partial results print, process exits non-zero, nothing hangs.
 
->>>>>>> 66012d2 (Updated the Prompt and logs)
 ## Testing / refinement loop for Claude Code
 1. Implement against this spec.
 2. Work through the **Acceptance checklist** above with real test runs — see
