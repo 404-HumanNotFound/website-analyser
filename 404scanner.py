@@ -145,6 +145,46 @@ def should_skip_href(href):
     return any(low.startswith(p) for p in SKIP_HREF_PREFIXES)
 
 
+def parse_srcset(srcset):
+    """Split a srcset attribute into candidate URLs.
+
+    Per the HTML spec's "parse a srcset attribute" algorithm, candidates are
+    comma-separated but the URL token itself is delimited by *whitespace*,
+    not by comma -- a URL may legitimately contain commas (most commonly a
+    `data:` URI holding raw, unencoded SVG path/style markup, e.g.
+    `M0,0,L1,1`). Naively splitting the whole attribute on "," breaks such a
+    URI into garbage fragments that don't start with "data:" and so slip
+    past should_skip_href(), each getting urljoin()'d into a phantom path.
+    Stopping URL collection only at whitespace (falling back to comma only
+    when the collected token ends in one, meaning no descriptor followed)
+    avoids that regardless of scheme.
+    """
+    urls = []
+    i, n = 0, len(srcset)
+    while i < n:
+        while i < n and (srcset[i].isspace() or srcset[i] == ","):
+            i += 1
+        if i >= n:
+            break
+        start = i
+        while i < n and not srcset[i].isspace():
+            i += 1
+        url = srcset[start:i]
+        if url.endswith(","):
+            # No descriptor for this candidate -- the trailing comma(s) are
+            # the separator, not part of the URL.
+            url = url.rstrip(",")
+            if url:
+                urls.append(url)
+            continue
+        if url:
+            urls.append(url)
+        # Skip the trailing descriptor (e.g. "2x", "480w") up to the next comma.
+        while i < n and srcset[i] != ",":
+            i += 1
+    return urls
+
+
 # --------------------------------------------------------------------------
 # HTML link extraction
 # --------------------------------------------------------------------------
@@ -172,10 +212,8 @@ class LinkExtractor(HTMLParser):
                 self.found.append((src.strip(), "image"))
             srcset = attrs_dict.get("srcset")
             if srcset:
-                for candidate in srcset.split(","):
-                    url = candidate.strip().split(" ")[0].strip()
-                    if url:
-                        self.found.append((url, "image"))
+                for url in parse_srcset(srcset):
+                    self.found.append((url, "image"))
             for attr in LAZY_IMAGE_ATTRS:
                 lazy_src = attrs_dict.get(attr)
                 if lazy_src:
