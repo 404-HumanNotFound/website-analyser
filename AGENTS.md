@@ -37,6 +37,15 @@ project grows.
   fix was re-verified against the full existing test suite afterward
   (small fixture, 300-page dedup fixture at `--threads 30/60`, Ctrl-C) to
   confirm no regressions.
+- `data:` URI handling and lazy-load image attributes: two small fixes, see
+  the corresponding entries under "Key design decisions" below. Verified
+  against a dedicated fixture server serving a page with four `<img>` tags,
+  each carrying the same `data:image/svg+xml,...` placeholder in `src` plus
+  a real URL in one of `data-src`/`data-original`/`data-orig-src`/
+  `data-lazy-src` (one of the four pointed at a deliberately-404ing path as
+  a negative control). Request log confirmed the placeholder was never
+  fetched and all four real URLs were, including the 404 being correctly
+  surfaced as an issue rather than silently skipped.
 
 ## File structure
 - `404scanner.py` — the entire tool.
@@ -182,6 +191,28 @@ project grows.
   original URL when absent, e.g. on a non-redirected fetch) as the base.
   Re-verified against the dedup/thread-safety stress test too (zero
   duplicate fetches, unaffected).
+- **`data:` URIs skipped by scheme, before URL-joining:** `SKIP_HREF_PREFIXES`
+  now includes `data:` alongside `mailto:`/`tel:`/`javascript:`, so it's
+  caught in `should_skip_href()` before `urljoin()` ever runs — the same
+  place and same treatment as the other non-fetchable schemes, rather than
+  relying on the later `scheme not in ("http", "https")` filter in
+  `parse_and_enqueue()` to catch it after the fact. Matters specifically for
+  inline SVG/base64 lazyload placeholders in `<img src>`, which is what
+  triggered this: report a `data:` URI's own content getting treated as a
+  path fragment and joined onto the target's origin, producing a phantom
+  404 keyed on garbage. Verified with a fixture placeholder containing an
+  unescaped `#` inside the SVG markup (a realistic case, since raw inline
+  SVG often uses `#`-prefixed hex colors) — confirmed it's never requested.
+- **Lazy-loaded image attributes:** when the `images` resource type is
+  active, `LinkExtractor` now also reads `data-src`, `data-original`,
+  `data-orig-src`, and `data-lazy-src` off `<img>` tags, alongside
+  `src`/`srcset`, treating each as an independent candidate URL (see
+  `LAZY_IMAGE_ATTRS`). Exists because `src` on a lazy-loaded image is
+  typically just the `data:` placeholder — skipping it per the fix above,
+  with nothing else, would make the `images` type blind to the real image
+  rather than just no-longer-broken on the placeholder. No de-duplication
+  needed beyond the existing visited-set. This list is deliberately not
+  exhaustive — see "Known limitations" below.
 
 ## How to run
 See `README.md` for full installation-free usage instructions and examples —
@@ -224,6 +255,13 @@ a chance of surfacing.
 - robots.txt is fetched once at run start; a site that changes it mid-crawl
   won't be picked up.
 - No persistent state across runs — every run starts fresh (no resume/cache).
+- Lazy-load image attributes are checked via a fixed, non-exhaustive list
+  (`data-src`, `data-original`, `data-orig-src`, `data-lazy-src` —
+  `LAZY_IMAGE_ATTRS`). A site using some other convention (e.g.
+  `data-lazy`, `data-echo`, a `<noscript>` fallback image, or a JS
+  framework's own attribute) won't have that image checked. Not special-
+  cased deliberately — see the "Lazy-loaded images" section of
+  `PROMPT.404analyser.md`.
 
 ## Change log
 - 2026-08-18 — Initial spec drafted: stdlib-only, all-resource-types by
@@ -258,3 +296,14 @@ a chance of surfacing.
   changes needed on my part — the spec was already updated with the new
   Protocol detection rule, Networking behaviour requirements, and checklist
   items before this session started.
+- 2026-08-19 — Two fixes per the updated "Networking behaviour" and
+  "Resource types" spec sections: `data:` URIs are now skipped by scheme in
+  `should_skip_href()` before any `urljoin()` call, instead of relying on
+  the post-join scheme filter to catch them; and, when the `images`
+  resource type is active, `LinkExtractor` now also reads
+  `data-src`/`data-original`/`data-orig-src`/`data-lazy-src` off `<img>`
+  tags as independent candidate URLs, so a lazy-loaded image whose `src` is
+  just a `data:` placeholder still gets its real URL checked. Both verified
+  against a dedicated fixture server (see "Current state" above). Each fix
+  committed separately. No `PROMPT.404analyser.md` changes needed — the
+  spec already covered both before this session started.
