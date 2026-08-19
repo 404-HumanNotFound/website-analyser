@@ -36,7 +36,7 @@ RESOURCE_PRESETS = {
 }
 VALID_RESOURCE_TYPES = {"links", "images", "css", "js", "iframes"}
 
-SKIP_HREF_PREFIXES = ("mailto:", "tel:", "javascript:")
+SKIP_HREF_PREFIXES = ("mailto:", "tel:", "javascript:", "data:")
 
 MAX_BODY_BYTES = 2_000_000
 
