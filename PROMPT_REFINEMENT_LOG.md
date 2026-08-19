@@ -168,3 +168,30 @@ Acceptance checklist items, including a fixture-based test for the exact
 redirect-back-to-failed-scheme scenario, so this class of bug is caught by
 the checklist next time rather than requiring a human to hit a real flaky
 site again.
+
+## 2026-08-18 — v11: `data:` URI mishandling, and lazy-loaded image support
+**Trigger:** Human testing against a real site found an `<img>` using a
+common lazyload pattern — a `data:image/svg+xml,...` placeholder in `src`,
+with the real image URL in a `data-orig-src` attribute. The tool was
+resolving the placeholder's own content as if it were a relative path and
+joining it onto the site's origin, producing a garbage URL that then got
+reported as a phantom 404. Root cause: `data:` was simply missing from the
+existing "skip without fetching" scheme list (`mailto:`, `tel:`,
+`javascript:`, `#fragment`) — an oversight, not a deliberate exclusion.
+
+Fixing that in isolation would leave a second, related gap: once the
+placeholder is correctly skipped, the *real* image URL for any lazy-loaded
+`<img>` on any site using this pattern would go unchecked entirely, since it
+was never in `src` to begin with. This second part is scope, not a bug — the
+original spec never mentioned lazy-load attributes at all.
+
+**Change:** Added `data:` to the Networking behaviour skip list, with an
+explicit note that scheme must be checked before any URL-joining occurs (that
+ordering was the actual mechanism of the bug). Added a new "Lazy-loaded
+images" subsection under Resource types: when the `images` type is active,
+also check a documented, deliberately non-exhaustive list of common lazy-load
+attributes (`data-src`, `data-original`, `data-orig-src`, `data-lazy-src`)
+alongside `src`/`srcset`. Added two matching Acceptance checklist items. The
+lazy-load list is intentionally bounded — sites using an unlisted convention
+are a documented known limitation, not something to chase indefinitely.
+
