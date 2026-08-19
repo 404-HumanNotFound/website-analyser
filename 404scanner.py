@@ -38,6 +38,9 @@ VALID_RESOURCE_TYPES = {"links", "images", "css", "js", "iframes"}
 
 SKIP_HREF_PREFIXES = ("mailto:", "tel:", "javascript:", "data:")
 
+# Not exhaustive -- see "Known limitations" in AGENTS.md.
+LAZY_IMAGE_ATTRS = ("data-src", "data-original", "data-orig-src", "data-lazy-src")
+
 MAX_BODY_BYTES = 2_000_000
 
 
@@ -173,6 +176,10 @@ class LinkExtractor(HTMLParser):
                     url = candidate.strip().split(" ")[0].strip()
                     if url:
                         self.found.append((url, "image"))
+            for attr in LAZY_IMAGE_ATTRS:
+                lazy_src = attrs_dict.get(attr)
+                if lazy_src:
+                    self.found.append((lazy_src.strip(), "image"))
 
         elif tag == "link" and "css" in self.resource_types:
             rel = (attrs_dict.get("rel") or "").lower()
