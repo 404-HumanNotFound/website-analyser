@@ -46,6 +46,14 @@ project grows.
   a negative control). Request log confirmed the placeholder was never
   fetched and all four real URLs were, including the 404 being correctly
   surfaced as an issue rather than silently skipped.
+- `data:` URI leak in `srcset` (real-world regression, not covered by the
+  previous round's fixture): the previous round's fixture only put the
+  `data:` placeholder in `<img src>`, never in `<img srcset>`, so it never
+  exercised `srcset`'s separate comma-list parsing. See the `parse_srcset()`
+  entry under "Key design decisions" below for the bug and fix. Re-verified
+  the src-only case, the srcset-only case, both together, and all three
+  `data-src`/`data-original`/`data-orig-src` lazy attrs against a fresh
+  fixture — no regression from the refactor.
 
 ## File structure
 - `404scanner.py` — the entire tool.
@@ -213,6 +221,34 @@ project grows.
   rather than just no-longer-broken on the placeholder. No de-duplication
   needed beyond the existing visited-set. This list is deliberately not
   exhaustive — see "Known limitations" below.
+- **`parse_srcset()` — `srcset` comma-splitting was breaking `data:` URIs
+  into garbage fragments:** a real-world report (a page not covered by the
+  previous round's fixture) showed the `data:` leak still happening after
+  the fixes above. Root cause was *not* a missing wire-up — `should_skip_href()`
+  was already the single check called uniformly for every extracted
+  `(href, type)` pair in `parse_and_enqueue()`, `srcset` candidates included.
+  The actual bug was upstream: `LinkExtractor` tokenized `srcset` with a
+  naive `srcset.split(",")`, and a `data:` URI legitimately containing
+  commas (e.g. raw, unescaped SVG path/style data like `M0,0,L1,1`) got
+  chopped into multiple fragments at those internal commas. Only the first
+  fragment still starts with `data:` and gets caught by
+  `should_skip_href()`; the rest are schemeless garbage strings that sail
+  through the check, get `urljoin()`'d onto the page's origin, and surface
+  as phantom 404s. Fixed by replacing the naive split with `parse_srcset()`,
+  which follows the HTML spec's actual "parse a srcset attribute" algorithm:
+  the URL token is delimited by *whitespace*, not by comma — a comma is
+  only a candidate separator when it immediately follows the URL with no
+  intervening whitespace (i.e., no descriptor). This means a `data:` URI's
+  internal commas are preserved as part of the URL and the whole thing
+  reaches `should_skip_href()` intact. Note: raw *spaces* inside an
+  unencoded `data:` URI still break `srcset` tokenizing, per spec — that
+  matches real browser behaviour and is not a bug; only commas needed
+  fixing. Verified against a fixture with the placeholder (spaces encoded,
+  commas raw — the realistic authoring mistake) as the sole `srcset`
+  candidate, as one of two candidates alongside a real URL, and combined
+  with `src` and a lazy-load attr on the same `<img>` — all real URLs were
+  fetched, the `data:` URI and its would-be fragments never were, and the
+  `src`-only case was re-verified for regression.
 
 ## How to run
 See `README.md` for full installation-free usage instructions and examples —
@@ -307,3 +343,17 @@ a chance of surfacing.
   against a dedicated fixture server (see "Current state" above). Each fix
   committed separately. No `PROMPT.404analyser.md` changes needed — the
   spec already covered both before this session started.
+- 2026-08-19 — Follow-up: the `data:` leak recurred on a real page not
+  covered by the previous fixture. The previous round's `should_skip_href()`
+  fix was already present and already correctly wired as a single check
+  called uniformly for every extracted URL — no refactor was needed there.
+  The actual gap was `srcset`'s own tokenizing: a naive `.split(",")` broke
+  `data:` URIs containing raw commas (e.g. unescaped SVG path data) into
+  garbage fragments before `should_skip_href()` ever saw them whole. Fixed
+  with `parse_srcset()`, a spec-correct (whitespace-delimited, not
+  comma-delimited) tokenizer — see the `parse_srcset()` entry under "Key
+  design decisions" above. Verified against a fresh fixture covering the
+  `srcset`-only case (the one that had leaked through), the `src`-only case
+  (regression check), and both combined with a lazy-load attr on the same
+  `<img>`. Single commit — no separate refactor commit was needed since the
+  single-function shape already existed.
